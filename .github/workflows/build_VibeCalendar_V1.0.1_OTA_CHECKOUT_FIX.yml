@@ -1,0 +1,172 @@
+name: Build Vibe Calendar APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish signed APK to GitHub Releases (OTA)
+        type: boolean
+        default: false
+permissions:
+  contents: write
+concurrency:
+  group: vibecalendar-build-main
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout current main branch
+        uses: actions/checkout@v4
+        with:
+          # Do not fetch the possibly unavailable SHA from the triggering event.
+          ref: refs/heads/main
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Extract and verify source ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, os, re, stat, subprocess, tempfile, zipfile
+          from pathlib import Path, PurePosixPath
+          work = Path(os.environ['GITHUB_WORKSPACE']).resolve()
+          checked_sha=subprocess.check_output(['git','rev-parse','HEAD'],cwd=work,text=True).strip()
+          print('Checked out main commit:', checked_sha)
+          print('Trigger SHA (for diagnostics only):', os.environ.get('GITHUB_SHA','unknown'))
+          name = 'VibeCalendar_V1.0.1_Android_Source.zip'
+          tracked = [work / os.fsdecode(p) for p in subprocess.check_output(['git','ls-files','-z'], cwd=work).split(b'\0') if p]
+          matches = [p for p in tracked if p.name == name and p.is_file() and not p.is_symlink()]
+          if len(matches) != 1:
+              raise SystemExit(f'Expected exactly one committed {name}; found {len(matches)}')
+          source=matches[0]
+          print('Source ZIP:', source.relative_to(work))
+          print('ZIP SHA256:', hashlib.sha256(source.read_bytes()).hexdigest())
+          dest=Path(tempfile.mkdtemp(prefix='nhipngay-',dir=os.environ['RUNNER_TEMP']))
+          with zipfile.ZipFile(source) as z:
+              infos=z.infolist()
+              if len(infos)>5000 or sum(i.file_size for i in infos)>64*1024*1024:
+                  raise SystemExit('ZIP too large')
+              seen=set()
+              for i in infos:
+                  p=PurePosixPath(i.filename)
+                  mode=stat.S_IFMT(i.external_attr>>16)
+                  if (not p.parts or p.is_absolute() or '..' in p.parts or '\\' in i.filename or ':' in i.filename or mode not in (0,stat.S_IFDIR,stat.S_IFREG) or p.as_posix() in seen):
+                      raise SystemExit('Unsafe or duplicate ZIP entry: '+i.filename)
+                  seen.add(p.as_posix())
+              z.extractall(dest)
+          candidates=[p.parent for p in dest.rglob('settings.gradle') if (p.parent/'app/build.gradle').is_file()]
+          if len(candidates)!=1:
+              raise SystemExit('Expected exactly one Android project')
+          project=candidates[0]
+          required=('build.gradle','gradle.properties','app/src/main/AndroidManifest.xml','tests/run-tests.sh','tests/CoreTest.java','tests/ParseAll.java','tests/check_project.py','RELEASE_NOTES.md')
+          for p in required:
+              if not (project/p).is_file(): raise SystemExit('Missing '+p)
+          gradle=(project/'app/build.gradle').read_text()
+          v=re.search(r"\bversionName\s+['\"]([^'\"]+)['\"]",gradle)
+          c=re.search(r'\bversionCode\s+(\d+)',gradle)
+          if not v or v.group(1)!='1.0.1' or not c or c.group(1)!='2':
+              raise SystemExit('Wrong source version; expected 1.0.1 / 2')
+          with open(os.environ['GITHUB_ENV'],'a') as f:
+              f.write('NN_PROJECT_DIR='+str(project)+'\n')
+              f.write('NN_CHECKOUT_SHA='+checked_sha+'\n')
+          print('Source preflight PASS')
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Configure Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          printf 'sdk.dir=%s\n' "$SDK" > "$NN_PROJECT_DIR/local.properties"
+          if [ ! -f "$SDK/platforms/android-35/android.jar" ] || [ ! -x "$SDK/build-tools/35.0.0/apksigner" ]; then
+            MANAGER=$(find "$SDK/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n1)
+            test -n "$MANAGER"
+            "$MANAGER" --sdk_root="$SDK" --install "platforms;android-35" "build-tools;35.0.0"
+          fi
+      - name: Core tests and static checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$NN_PROJECT_DIR"
+          bash tests/run-tests.sh
+          java tests/ParseAll.java app/src/main/java
+          python3 tests/check_project.py
+      - name: Configure stable signing key
+        shell: bash
+        env:
+          NN_KEYSTORE_B64: ${{ secrets.NN_KEYSTORE_B64 }}
+          NN_STORE_PASSWORD: ${{ secrets.NN_STORE_PASSWORD }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          if [ -n "$NN_KEYSTORE_B64" ] && [ -n "$NN_STORE_PASSWORD" ]; then
+            umask 077
+            printf '%s' "$NN_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/nhipngay.p12"
+            keytool -list -keystore "$RUNNER_TEMP/nhipngay.p12" -storetype PKCS12 -storepass:env NN_STORE_PASSWORD -alias nhipngay >/dev/null
+            echo "NN_KEYSTORE_PATH=$RUNNER_TEMP/nhipngay.p12" >> "$GITHUB_ENV"
+            echo "SIGNED=true" >> "$GITHUB_ENV"
+          elif [ "$PUBLISH" = true ]; then
+            echo "::error::Set NN_KEYSTORE_B64 and NN_STORE_PASSWORD to publish OTA."
+            exit 1
+          else
+            echo "SIGNED=false" >> "$GITHUB_ENV"
+            echo "Debug APK only; not suitable for stable OTA installs."
+          fi
+      - name: Assemble and verify APK
+        shell: bash
+        env:
+          NN_STORE_PASSWORD: ${{ secrets.NN_STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          cd "$NN_PROJECT_DIR"
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          if [ "$SIGNED" = true ]; then
+            gradle assembleRelease --no-daemon --stacktrace
+            cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/dist/VibeCalendar.apk"
+          else
+            gradle assembleDebug --no-daemon --stacktrace
+            cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/dist/VibeCalendar.apk"
+          fi
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$GITHUB_WORKSPACE/dist/VibeCalendar.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$GITHUB_WORKSPACE/dist/VibeCalendar.apk" | tee "$GITHUB_WORKSPACE/dist/apk-info.txt"
+          grep -q "package: name='vn.vibecity.nhipngay' versionCode='2' versionName='1.0.1'" "$GITHUB_WORKSPACE/dist/apk-info.txt"
+      - name: Generate OTA metadata
+        if: env.SIGNED == 'true'
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          d=Path(os.environ['GITHUB_WORKSPACE'])/'dist'
+          notes=(Path(os.environ['NN_PROJECT_DIR'])/'RELEASE_NOTES.md').read_text(encoding='utf-8').strip()
+          data=dict(packageName='vn.vibecity.nhipngay', tag='v1.0.1',versionName='1.0.1',versionCode=2,sha256=hashlib.sha256((d/'VibeCalendar.apk').read_bytes()).hexdigest(),notes=notes)
+          (d/'update.json').write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf-8')
+          PY
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VibeCalendar-APK
+          path: dist/
+          if-no-files-found: error
+      - name: Publish OTA Release
+        if: github.event_name == 'workflow_dispatch' && inputs.publish && env.SIGNED == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp dist/VibeCalendar.apk dist/NhipNgay.apk
+          gh release create v1.0.1 dist/VibeCalendar.apk dist/NhipNgay.apk dist/update.json --target "$NN_CHECKOUT_SHA" --title "Vibe Calendar V1.0.1" --notes-file "$NN_PROJECT_DIR/RELEASE_NOTES.md" --latest
+      - name: Clean signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/nhipngay.p12"
