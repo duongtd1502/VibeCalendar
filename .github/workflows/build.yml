@@ -1,222 +1,172 @@
-name: Build EnterSend APK
+name: Build Vibe Calendar APK
 on:
   push:
     branches: [main]
   workflow_dispatch:
     inputs:
       publish:
-        description: 'Publish signed APK to GitHub Releases (OTA)'
+        description: Publish signed APK to GitHub Releases (OTA)
         type: boolean
         default: false
 permissions:
   contents: write
+concurrency:
+  group: vibecalendar-build-main
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v5
-      - name: Extract and verify V1.0.60 source ZIP
+      - name: Checkout current main branch
+        uses: actions/checkout@v4
+        with:
+          # Do not fetch the possibly unavailable SHA from the triggering event.
+          ref: refs/heads/main
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Extract and verify source ZIP
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
           import hashlib, os, re, stat, subprocess, tempfile, zipfile
           from pathlib import Path, PurePosixPath
-
-          workspace = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
-
-          def fail(message):
-              raise SystemExit("::error::" + message)
-
-          # ZIP-only repository: search committed paths, never a stale extracted tree.
-          names = (
-              "EnterSend_V1.0.60_Android_Source.zip",
-          )
-          tracked = subprocess.check_output(
-              ["git", "ls-files", "-z"], cwd=workspace
-          ).split(b"\0")
-          paths = [workspace / os.fsdecode(p) for p in tracked if p]
-          selected = None
-          for name in names:
-              matches = [p for p in paths if p.name == name]
-              if len(matches) > 1:
-                  fail("Multiple copies of " + name + "; keep just one.")
-              if matches:
-                  selected = matches[0]
-                  break
-          if selected is None:
-              fail("V1.0.60 source ZIP not found. Commit one of: " + ", ".join(names))
-          if not selected.is_file() or selected.is_symlink():
-              fail("Source ZIP is missing or is not a regular file.")
-          print("Selected source ZIP:", selected.relative_to(workspace))
-          print("ZIP SHA-256:", hashlib.sha256(selected.read_bytes()).hexdigest())
-
-          # Extract into a new runner-temp directory, outside the repository.
-          dest = Path(tempfile.mkdtemp(prefix="entersend-v60-", dir=os.environ["RUNNER_TEMP"]))
-          try:
-              with zipfile.ZipFile(selected) as archive:
-                  members = archive.infolist()
-                  if len(members) > 20000 or sum(m.file_size for m in members) > 128 * 1024 * 1024:
-                      fail("Source ZIP exceeds extraction limits.")
-                  seen = set()
-                  for member in members:
-                      raw = member.filename
-                      rel = PurePosixPath(raw)
-                      mode = stat.S_IFMT(member.external_attr >> 16)
-                      if (not rel.parts or rel.is_absolute() or ".." in rel.parts
-                              or "\\" in raw or ":" in raw
-                              or mode not in (0, stat.S_IFREG, stat.S_IFDIR)):
-                          fail("Unsafe ZIP entry: " + repr(raw))
-                      key = rel.as_posix()
-                      if key in seen:
-                          fail("Duplicate ZIP entry: " + repr(raw))
-                      seen.add(key)
-                  archive.extractall(dest)
-          except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError) as exc:
-              fail("Could not extract source ZIP: " + str(exc))
-
-          # Support both ZIP formats: flat files or EnterSendAndroid/ (any wrapper name).
-          candidates = [
-              p.parent for p in dest.rglob("settings.gradle")
-              if (p.parent / "app/build.gradle").is_file()
-          ]
-          if len(candidates) != 1:
-              fail(f"Expected one Android project in source ZIP, found {len(candidates)}.")
-          project = candidates[0]
-          print("Extracted project root:", project)
-
-          required = (
-              "settings.gradle", "build.gradle", "gradle.properties",
-              "app/build.gradle", "app/src/main/AndroidManifest.xml",
-              "app/src/main/java/vn/vibecity/entersend/Preview40.java",
-              "app/src/main/java/vn/vibecity/entersend/Context40.java",
-              "app/src/main/java/vn/vibecity/entersend/Prediction42.java",
-              "app/src/main/java/vn/vibecity/entersend/Learned43.java",
-              "app/src/main/java/vn/vibecity/entersend/Adaptive44.java",
-              "app/src/main/java/vn/vibecity/entersend/Analysis44.java",
-              "app/src/main/java/vn/vibecity/entersend/KeyWidth45.java",
-              "tests/Learned43Test.java", "RELEASE_NOTES.md",
-              "app/src/main/java/vn/vibecity/entersend/Search48.java", "tests/Search48Test.java",
-              "app/src/main/java/vn/vibecity/entersend/Shadow49.java", "tests/Shadow49Test.java", "app/src/main/java/vn/vibecity/entersend/Preview50.java", "app/src/main/java/vn/vibecity/entersend/ShadowScope50.java", "tests/Preview50Test.java", "tests/ShadowScope50Test.java", "app/src/main/java/vn/vibecity/entersend/PreviewEngine51.java", "app/src/main/java/vn/vibecity/entersend/PreviewLab51.java", "tests/PreviewEngine51Test.java", "tests/PreviewLab51Test.java", "docs/PREVIEW51_TEST_PLAN.md", "docs/PREVIEW52_TEST_PLAN.md", "docs/PREVIEW53_TEST_PLAN.md", "app/src/main/java/vn/vibecity/entersend/Landscape53.java", "app/src/main/java/vn/vibecity/entersend/InlineGeometry53.java", "tests/Landscape53Test.java", "tests/InlineGeometry53Test.java", "app/src/main/java/vn/vibecity/entersend/PreviewLifecycle52.java", "app/src/main/java/vn/vibecity/entersend/PreviewGeometry52.java", "tests/PreviewLifecycle52Test.java", "tests/PreviewGeometry52Test.java", "tests/Shadow49Bench.java", "tests/benchmark49.sh", "docs/SHADOW49_TEST_PLAN.md",
-              "tests/KeyWidth45Test.java", "tests/Adaptive44Test.java", "tests/Adaptive44Bench.java", "tests/benchmark44.sh", "tests/Prediction42Test.java", "tests/benchmark42.sh", "tests/Prediction42Bench.java",
-              "tests/run-tests.sh", "tests/benchmark40.sh",
-              "app/src/main/java/vn/vibecity/entersend/FieldLayout56.java", "tests/FieldLayout56Test.java", "docs/FIELD56_TEST_PLAN.md",
-              "app/src/main/java/vn/vibecity/entersend/PreviewHeadroom59.java", "tests/PreviewHeadroom59Test.java", "tests/check-preview59.py", "docs/PREVIEW59_TEST_PLAN.md",
-              "tests/DarkPalette60Test.java", "tests/check-palette60.py", "docs/DARK60_TEST_PLAN.md",
-              "tests/CorrectionWake58Test.java", "docs/CORRECTION58_BUILD_FIX.md", "tests/Settings58Test.java", "tests/check-settings58.py", "docs/SETTINGS58_TEST_PLAN.md",
-              "tests/Capacity57Test.java", "tests/Capacity57Bench.java", "tests/benchmark57.sh", "docs/CAPACITY57_TEST_PLAN.md",
-              "app/src/main/java/vn/vibecity/entersend/Correction55.java", "tests/Correction55Test.java", "tests/Correction55Bench.java", "tests/benchmark55.sh", "docs/CORRECTION55_TEST_PLAN.md",
-              "app/src/main/java/vn/vibecity/entersend/Accuracy54.java", "tests/Accuracy54Test.java", "docs/ACCURACY54_TEST_PLAN.md",
-              "tests/PreviewContext40Test.java", "tests/Preview41Test.java", "tests/Preview40Bench.java",
-              "tests/Write40Bench.java", "tests/stubs/android/content/Context.java",
-          )
-          missing = [p for p in required if not (project / p).is_file()]
-          if missing:
-              for p in missing:
-                  print("::error file=" + p + "::Missing extracted project file: " + p)
-              fail("Incomplete source ZIP. Tests will not be bypassed.")
-
-          gradle = (project / "app/build.gradle").read_text(encoding="utf-8")
-          version = re.search(r"\bversionName\s+['\"]([^'\"]+)['\"]", gradle)
-          code = re.search(r"\bversionCode\s+(\d+)", gradle)
-          if not version or version.group(1) != "1.0.60" or not code or code.group(1) != "61":
-              fail("Wrong Android source version. Expected versionName 1.0.60 / versionCode 61.")
-          print("Verified versionName: 1.0.60 / versionCode: 61")
-          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
-              env.write("ES_PROJECT_DIR=" + str(project) + "\n")
-          print("Source ZIP extraction and preflight: PASS")
+          work = Path(os.environ['GITHUB_WORKSPACE']).resolve()
+          checked_sha=subprocess.check_output(['git','rev-parse','HEAD'],cwd=work,text=True).strip()
+          print('Checked out main commit:', checked_sha)
+          print('Trigger SHA (for diagnostics only):', os.environ.get('GITHUB_SHA','unknown'))
+          name = 'VibeCalendar_V1.0.4_Full_Width_Weather_Android_Source.zip'
+          tracked = [work / os.fsdecode(p) for p in subprocess.check_output(['git','ls-files','-z'], cwd=work).split(b'\0') if p]
+          matches = [p for p in tracked if p.name == name and p.is_file() and not p.is_symlink()]
+          if len(matches) != 1:
+              raise SystemExit(f'Expected exactly one committed {name}; found {len(matches)}')
+          source=matches[0]
+          print('Source ZIP:', source.relative_to(work))
+          print('ZIP SHA256:', hashlib.sha256(source.read_bytes()).hexdigest())
+          dest=Path(tempfile.mkdtemp(prefix='nhipngay-',dir=os.environ['RUNNER_TEMP']))
+          with zipfile.ZipFile(source) as z:
+              infos=z.infolist()
+              if len(infos)>5000 or sum(i.file_size for i in infos)>64*1024*1024:
+                  raise SystemExit('ZIP too large')
+              seen=set()
+              for i in infos:
+                  p=PurePosixPath(i.filename)
+                  mode=stat.S_IFMT(i.external_attr>>16)
+                  if (not p.parts or p.is_absolute() or '..' in p.parts or '\\' in i.filename or ':' in i.filename or mode not in (0,stat.S_IFDIR,stat.S_IFREG) or p.as_posix() in seen):
+                      raise SystemExit('Unsafe or duplicate ZIP entry: '+i.filename)
+                  seen.add(p.as_posix())
+              z.extractall(dest)
+          candidates=[p.parent for p in dest.rglob('settings.gradle') if (p.parent/'app/build.gradle').is_file()]
+          if len(candidates)!=1:
+              raise SystemExit('Expected exactly one Android project')
+          project=candidates[0]
+          required=('build.gradle','gradle.properties','app/src/main/AndroidManifest.xml','tests/run-tests.sh','tests/CoreTest.java','tests/WeatherCardTest.java','tests/NativeLayoutTest.java','tests/ParseAll.java','tests/check_project.py','RELEASE_NOTES.md')
+          for p in required:
+              if not (project/p).is_file(): raise SystemExit('Missing '+p)
+          gradle=(project/'app/build.gradle').read_text()
+          v=re.search(r"\bversionName\s+['\"]([^'\"]+)['\"]",gradle)
+          c=re.search(r'\bversionCode\s+(\d+)',gradle)
+          if not v or v.group(1)!='1.0.4' or not c or c.group(1)!='5':
+              raise SystemExit('Wrong source version; expected 1.0.4 / 5')
+          with open(os.environ['GITHUB_ENV'],'a') as f:
+              f.write('NN_PROJECT_DIR='+str(project)+'\n')
+              f.write('NN_CHECKOUT_SHA='+checked_sha+'\n')
+          print('Source preflight PASS')
           PY
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v5
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
       - name: Configure Android SDK
+        shell: bash
         run: |
+          set -euo pipefail
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
-          echo "sdk.dir=$SDK" > "$ES_PROJECT_DIR/local.properties"
-          if [ ! -f "$SDK/platforms/android-35/android.jar" ] || [ ! -d "$SDK/build-tools/35.0.0" ]; then
-            MANAGER=$(find "$SDK/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)
+          printf 'sdk.dir=%s\n' "$SDK" > "$NN_PROJECT_DIR/local.properties"
+          if [ ! -f "$SDK/platforms/android-35/android.jar" ] || [ ! -x "$SDK/build-tools/35.0.0/apksigner" ]; then
+            MANAGER=$(find "$SDK/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n1)
             test -n "$MANAGER"
             "$MANAGER" --sdk_root="$SDK" --install "platforms;android-35" "build-tools;35.0.0"
           fi
-      - name: Unit and regression tests
+      - name: Core tests and static checks
+        shell: bash
         run: |
-          cd "$ES_PROJECT_DIR"
+          set -euo pipefail
+          cd "$NN_PROJECT_DIR"
           bash tests/run-tests.sh
-          python3 tests/check-settings58.py
-          python3 tests/check-preview59.py
-          python3 tests/check-palette60.py
-      - name: JVM benchmark (model only)
-        run: |
-          cd "$ES_PROJECT_DIR"
-          bash tests/benchmark40.sh
-          bash tests/benchmark42.sh
-          bash tests/benchmark44.sh
-          bash tests/benchmark49.sh
-          bash tests/benchmark55.sh
-          bash tests/benchmark57.sh
-      - name: Configure signing
+          java tests/ParseAll.java app/src/main/java
+          python3 tests/check_project.py
+      - name: Configure stable signing key
+        shell: bash
         env:
-          ES_KEYSTORE_B64: ${{ secrets.ES_KEYSTORE_B64 }}
-          ES_STORE_PASSWORD: ${{ secrets.ES_STORE_PASSWORD }}
+          NN_KEYSTORE_B64: ${{ secrets.NN_KEYSTORE_B64 }}
+          NN_STORE_PASSWORD: ${{ secrets.NN_STORE_PASSWORD }}
           PUBLISH: ${{ inputs.publish }}
         run: |
-          if [ -n "$ES_KEYSTORE_B64" ] && [ -n "$ES_STORE_PASSWORD" ]; then
+          set -euo pipefail
+          if [ -n "$NN_KEYSTORE_B64" ] && [ -n "$NN_STORE_PASSWORD" ]; then
             umask 077
-            printf '%s' "$ES_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/entersend.p12"
-            keytool -list -keystore "$RUNNER_TEMP/entersend.p12" -storepass:env ES_STORE_PASSWORD -alias entersend >/dev/null
-            echo "ES_KEYSTORE_PATH=$RUNNER_TEMP/entersend.p12" >> "$GITHUB_ENV"
-            echo 'SIGNED=true' >> "$GITHUB_ENV"
+            printf '%s' "$NN_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/nhipngay.p12"
+            keytool -list -keystore "$RUNNER_TEMP/nhipngay.p12" -storetype PKCS12 -storepass:env NN_STORE_PASSWORD -alias nhipngay >/dev/null
+            echo "NN_KEYSTORE_PATH=$RUNNER_TEMP/nhipngay.p12" >> "$GITHUB_ENV"
+            echo "SIGNED=true" >> "$GITHUB_ENV"
           elif [ "$PUBLISH" = true ]; then
-            echo 'Set both signing secrets before publishing OTA.'; exit 1
+            echo "::error::Set NN_KEYSTORE_B64 and NN_STORE_PASSWORD to publish OTA."
+            exit 1
           else
-            echo 'SIGNED=false' >> "$GITHUB_ENV"
-            echo 'Debug APK only; not suitable for OTA.'
+            echo "SIGNED=false" >> "$GITHUB_ENV"
+            echo "Debug APK only; not suitable for stable OTA installs."
           fi
-      - name: Build APK
+      - name: Assemble and verify APK
+        shell: bash
         env:
-          ES_STORE_PASSWORD: ${{ secrets.ES_STORE_PASSWORD }}
+          NN_STORE_PASSWORD: ${{ secrets.NN_STORE_PASSWORD }}
         run: |
-          cd "$ES_PROJECT_DIR"
+          set -euo pipefail
+          cd "$NN_PROJECT_DIR"
           mkdir -p "$GITHUB_WORKSPACE/dist"
           if [ "$SIGNED" = true ]; then
             gradle assembleRelease --no-daemon --stacktrace
-            cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/dist/EnterSend.apk"
+            cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/dist/VibeCalendar.apk"
           else
             gradle assembleDebug --no-daemon --stacktrace
-            cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/dist/EnterSend.apk"
+            cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/dist/VibeCalendar.apk"
           fi
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$GITHUB_WORKSPACE/dist/EnterSend.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$GITHUB_WORKSPACE/dist/VibeCalendar.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$GITHUB_WORKSPACE/dist/VibeCalendar.apk" | tee "$GITHUB_WORKSPACE/dist/apk-info.txt"
+          grep -q "package: name='vn.vibecity.nhipngay' versionCode='5' versionName='1.0.4'" "$GITHUB_WORKSPACE/dist/apk-info.txt"
       - name: Generate OTA metadata
         if: env.SIGNED == 'true'
+        shell: bash
         run: |
-          python - <<'PY'
-          import re, hashlib, json, pathlib, os
-          s=(pathlib.Path(os.environ['ES_PROJECT_DIR']) / 'app/build.gradle').read_text()
-          name=re.search(r"versionName\s+['\"]([^'\"]+)['\"]",s).group(1)
-          code=int(re.search(r'versionCode\s+(\d+)',s).group(1))
-          d=pathlib.Path(os.environ['GITHUB_WORKSPACE']) / 'dist'
-          sha=hashlib.sha256((d/'EnterSend.apk').read_bytes()).hexdigest()
-          notes=(pathlib.Path(os.environ['ES_PROJECT_DIR'])/'RELEASE_NOTES.md').read_text(encoding='utf-8').strip()
-          (d/'update.json').write_text(json.dumps(dict(tag='v'+name,versionName=name,versionCode=code,sha256=sha,notes=notes),ensure_ascii=False,indent=2),encoding='utf-8')
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          d=Path(os.environ['GITHUB_WORKSPACE'])/'dist'
+          notes=(Path(os.environ['NN_PROJECT_DIR'])/'RELEASE_NOTES.md').read_text(encoding='utf-8').strip()
+          data=dict(packageName='vn.vibecity.nhipngay', tag='v1.0.4',versionName='1.0.4',versionCode=5,sha256=hashlib.sha256((d/'VibeCalendar.apk').read_bytes()).hexdigest(),notes=notes)
+          (d/'update.json').write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf-8')
           PY
-      - name: Upload APK
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: EnterSend-APK
+          name: VibeCalendar-APK
           path: dist/
           if-no-files-found: error
-      - name: Publish OTA release
+      - name: Publish OTA Release
         if: github.event_name == 'workflow_dispatch' && inputs.publish && env.SIGNED == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
-          TAG=$(python -c 'import json;print(json.load(open("dist/update.json"))["tag"])')
-          gh release create "$TAG" dist/EnterSend.apk dist/update.json --target "$GITHUB_SHA" --title "EnterSend $TAG" --notes-file "$ES_PROJECT_DIR/RELEASE_NOTES.md" --latest
+          set -euo pipefail
+          cp dist/VibeCalendar.apk dist/NhipNgay.apk
+          gh release create v1.0.4 dist/VibeCalendar.apk dist/NhipNgay.apk dist/update.json --target "$NN_CHECKOUT_SHA" --title "Vibe Calendar V1.0.4" --notes-file "$NN_PROJECT_DIR/RELEASE_NOTES.md" --latest
       - name: Clean signing key
         if: always()
-        run: rm -f "$RUNNER_TEMP/entersend.p12"
+        run: rm -f "$RUNNER_TEMP/nhipngay.p12"
