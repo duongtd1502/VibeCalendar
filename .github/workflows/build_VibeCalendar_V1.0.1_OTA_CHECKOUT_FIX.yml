@@ -36,7 +36,7 @@ jobs:
           checked_sha=subprocess.check_output(['git','rev-parse','HEAD'],cwd=work,text=True).strip()
           print('Checked out main commit:', checked_sha)
           print('Trigger SHA (for diagnostics only):', os.environ.get('GITHUB_SHA','unknown'))
-          name = 'VibeCalendar_V1.0.1_Android_Source.zip'
+          name = 'VibeCalendar_V1.0.1_BUILD_FIX_Android_Source.zip'
           tracked = [work / os.fsdecode(p) for p in subprocess.check_output(['git','ls-files','-z'], cwd=work).split(b'\0') if p]
           matches = [p for p in tracked if p.name == name and p.is_file() and not p.is_symlink()]
           if len(matches) != 1:
