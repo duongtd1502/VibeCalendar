@@ -36,7 +36,7 @@ jobs:
           checked_sha=subprocess.check_output(['git','rev-parse','HEAD'],cwd=work,text=True).strip()
           print('Checked out main commit:', checked_sha)
           print('Trigger SHA (for diagnostics only):', os.environ.get('GITHUB_SHA','unknown'))
-          name = 'VibeCalendar_V1.3.0_Android_Source.zip'
+          name = 'VibeCalendar_V1.3.1_Android_Source.zip'
           tracked = [work / os.fsdecode(p) for p in subprocess.check_output(['git','ls-files','-z'], cwd=work).split(b'\0') if p]
           matches = [p for p in tracked if p.name == name and p.is_file() and not p.is_symlink()]
           if len(matches) != 1:
@@ -44,7 +44,7 @@ jobs:
           source=matches[0]
           print('Source ZIP:', source.relative_to(work))
           print('ZIP SHA256:', hashlib.sha256(source.read_bytes()).hexdigest())
-          dest=Path(tempfile.mkdtemp(prefix='nhipngay-',dir=os.environ['RUNNER_TEMP']))
+          dest=Path(tempfile.mkdtemp(prefix='vibecalendar-',dir=os.environ['RUNNER_TEMP']))
           with zipfile.ZipFile(source) as z:
               infos=z.infolist()
               if len(infos)>5000 or sum(i.file_size for i in infos)>64*1024*1024:
@@ -67,8 +67,8 @@ jobs:
           gradle=(project/'app/build.gradle').read_text()
           v=re.search(r"\bversionName\s+['\"]([^'\"]+)['\"]",gradle)
           c=re.search(r'\bversionCode\s+(\d+)',gradle)
-          if not v or v.group(1)!='1.3.0' or not c or c.group(1)!='33':
-              raise SystemExit('Wrong source version; expected 1.3.0 / 33')
+          if not v or v.group(1)!='1.3.1' or not c or c.group(1)!='34':
+              raise SystemExit('Wrong source version; expected 1.3.1 / 34')
           with open(os.environ['GITHUB_ENV'],'a') as f:
               f.write('NN_PROJECT_DIR='+str(project)+'\n')
               f.write('NN_CHECKOUT_SHA='+checked_sha+'\n')
@@ -113,9 +113,9 @@ jobs:
           set -euo pipefail
           if [ -n "$NN_KEYSTORE_B64" ] && [ -n "$NN_STORE_PASSWORD" ]; then
             umask 077
-            printf '%s' "$NN_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/nhipngay.p12"
-            keytool -list -keystore "$RUNNER_TEMP/nhipngay.p12" -storetype PKCS12 -storepass:env NN_STORE_PASSWORD -alias nhipngay >/dev/null
-            echo "NN_KEYSTORE_PATH=$RUNNER_TEMP/nhipngay.p12" >> "$GITHUB_ENV"
+            printf '%s' "$NN_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/vibecalendar.p12"
+            keytool -list -keystore "$RUNNER_TEMP/vibecalendar.p12" -storetype PKCS12 -storepass:env NN_STORE_PASSWORD -alias nhipngay >/dev/null
+            echo "NN_KEYSTORE_PATH=$RUNNER_TEMP/vibecalendar.p12" >> "$GITHUB_ENV"
             echo "SIGNED=true" >> "$GITHUB_ENV"
           elif [ "$PUBLISH" = true ]; then
             echo "::error::Set NN_KEYSTORE_B64 and NN_STORE_PASSWORD to publish OTA."
@@ -141,7 +141,7 @@ jobs:
           fi
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$GITHUB_WORKSPACE/dist/VibeCalendar.apk"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$GITHUB_WORKSPACE/dist/VibeCalendar.apk" | tee "$GITHUB_WORKSPACE/dist/apk-info.txt"
-          grep -q "package: name='vn.vibecity.nhipngay' versionCode='33' versionName='1.3.0'" "$GITHUB_WORKSPACE/dist/apk-info.txt"
+          grep -q "package: name='vn.vibecity.nhipngay' versionCode='34' versionName='1.3.1'" "$GITHUB_WORKSPACE/dist/apk-info.txt"
       - name: Generate OTA metadata
         if: env.SIGNED == 'true'
         shell: bash
@@ -151,7 +151,7 @@ jobs:
           from pathlib import Path
           d=Path(os.environ['GITHUB_WORKSPACE'])/'dist'
           notes=(Path(os.environ['NN_PROJECT_DIR'])/'RELEASE_NOTES.md').read_text(encoding='utf-8').strip()
-          data=dict(packageName='vn.vibecity.nhipngay', tag='v1.3.0',versionName='1.3.0',versionCode=33,sha256=hashlib.sha256((d/'VibeCalendar.apk').read_bytes()).hexdigest(),notes=notes)
+          data=dict(packageName='vn.vibecity.nhipngay', tag='v1.3.1',versionName='1.3.1',versionCode=34,sha256=hashlib.sha256((d/'VibeCalendar.apk').read_bytes()).hexdigest(),notes=notes)
           (d/'update.json').write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf-8')
           PY
       - name: Upload APK artifact
@@ -167,8 +167,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cp dist/VibeCalendar.apk dist/NhipNgay.apk
-          gh release create v1.3.0 dist/VibeCalendar.apk dist/NhipNgay.apk dist/update.json --target "$NN_CHECKOUT_SHA" --title "Vibe Calendar V1.3.0" --notes-file "$NN_PROJECT_DIR/RELEASE_NOTES.md" --latest
+          gh release create v1.3.1 dist/VibeCalendar.apk dist/update.json --target "$NN_CHECKOUT_SHA" --title "Vibe Calendar V1.3.1" --notes-file "$NN_PROJECT_DIR/RELEASE_NOTES.md" --latest
       - name: Clean signing key
         if: always()
-        run: rm -f "$RUNNER_TEMP/nhipngay.p12"
+        run: rm -f "$RUNNER_TEMP/vibecalendar.p12"
